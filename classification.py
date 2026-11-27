@@ -4,17 +4,22 @@ import torch.nn as nn
 import torch.optim as optim
 from torchvision import datasets, transforms, models
 from torch.utils.data import DataLoader
+import matplotlib.pyplot as plt
 
-# 1. Setup Device (Forces PyTorch to use your RTX 2050)
+# 1. Reproducibility & Device Setup
+torch.manual_seed(42)
+if torch.cuda.is_available():
+    torch.cuda.manual_seed_all(42)
+
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Training on device: {device}")
 
-# 2. Dataset Paths
+# 2. Dataset Paths (Strictly Train & Validation — Test remains untouched)
 BASE_DIR = os.path.join("dataset", "quality", "split")
 TRAIN_DIR = os.path.join(BASE_DIR, "train")
 VAL_DIR = os.path.join(BASE_DIR, "validation")
 
-# 3. Data Augmentation
+# 3. Transforms (Augmentation on Train ONLY; ImageNet normalization on both)
 train_transforms = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.RandomHorizontalFlip(p=0.5),
@@ -25,75 +30,167 @@ train_transforms = transforms.Compose([
     transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
 ])
 
-# Data Augmentaion for validation set
 val_transforms = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor(),
-    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]) # can be use for confusion matrix and classification report to get 20% random datasets
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
 ])
-# This ensures that the validation set is not augmented, which is standard practice to evaluate the model's performance on unaltered data.
+
 train_dataset = datasets.ImageFolder(root=TRAIN_DIR, transform=train_transforms)
 val_dataset = datasets.ImageFolder(root=VAL_DIR, transform=val_transforms)
 
-train_loader = DataLoader(train_dataset, batch_size=4, shuffle=True)
-val_loader = DataLoader(val_dataset, batch_size=4, shuffle=False)
+print(f"Class mapping: {train_dataset.class_to_idx}")
+print(f"Training images: {len(train_dataset)} | Validation images: {len(val_dataset)}")
 
-# 4. Load MobileNetV3 and Modify the Classifier
-print("Downloading pre-trained MobileNetV3 weights...")
+# Batch size 16 stabilizes BatchNorm layers on RTX 2050 (drop to 8 if you hit out-of-memory)
+train_loader = DataLoader(train_dataset, batch_size=16, shuffle=True)
+val_loader = DataLoader(val_dataset, batch_size=16, shuffle=False)
+
+# 4. Load Pre-trained MobileNetV3 Large & Modify Classifier
+print("Loading pre-trained MobileNetV3 Large weights...")
 weights = models.MobileNet_V3_Large_Weights.DEFAULT
 model = models.mobilenet_v3_large(weights=weights)
 
-# Replace the last layer to output 3 classes instead of 1000
 num_features = model.classifier[3].in_features
-model.classifier[3] = nn.Linear(num_features, 3)
+model.classifier[3] = nn.Linear(num_features, len(train_dataset.classes))
 model = model.to(device)
 
-# 5. Define Loss Function and Optimizer
+# 5. Loss Function & Optimizer
 criterion = nn.CrossEntropyLoss()
-optimizer = optim.Adam(model.parameters(), lr=0.001)
+optimizer = optim.Adam(model.parameters(), lr=0.0005, weight_decay=1e-4)
 
-# 6. Training Loop
-# we use 20 epochs to test the pipeline as of now.
-EPOCHS = 20 # Running 30 epochs to test the pipeline
-best_acc = 0.0
+# 6. Training & Early Stopping Configuration
+MAX_EPOCHS = 30
+PATIENCE = 5          # Stop if validation loss does not improve for 5 consecutive epochs
+MIN_DELTA = 0.001     # Minimum drop in validation loss to count as an improvement
 
-print("Starting training loop...")
-for epoch in range(EPOCHS):
+best_val_loss = float("inf")
+best_val_acc = 0.0
+best_epoch = 0
+epochs_no_improve = 0
+
+save_dir = os.path.join("backend", "app", "ml", "weights")
+os.makedirs(save_dir, exist_ok=True)
+save_path = os.path.join(save_dir, "quality_mobilenetv3_best.pth")
+
+# History lists for plotting paper-ready curves
+history = {
+    "train_loss": [],
+    "val_loss": [],
+    "train_acc": [],
+    "val_acc": []
+}
+
+print(f"\nStarting training (Max Epochs: {MAX_EPOCHS}, Early Stopping Patience: {PATIENCE})...\n")
+
+for epoch in range(MAX_EPOCHS):
+    # --- Training Phase ---
     model.train()
-    running_loss = 0.0
-    
+    train_running_loss = 0.0
+    train_correct = 0
+    train_total = 0
+
     for images, labels in train_loader:
         images, labels = images.to(device), labels.to(device)
-        
+
         optimizer.zero_grad()
         outputs = model(images)
         loss = criterion(outputs, labels)
         loss.backward()
         optimizer.step()
-        
-        running_loss += loss.item()
-        
-    # Validation Phase
+
+        train_running_loss += loss.item() * images.size(0)
+        _, predicted = torch.max(outputs, 1)
+        train_total += labels.size(0)
+        train_correct += (predicted == labels).sum().item()
+
+    train_loss = train_running_loss / len(train_dataset)
+    train_acc = 100.0 * train_correct / train_total
+
+    # --- Validation Phase ---
     model.eval()
-    correct = 0
-    total = 0
+    val_running_loss = 0.0
+    val_correct = 0
+    val_total = 0
+
     with torch.no_grad():
         for images, labels in val_loader:
             images, labels = images.to(device), labels.to(device)
             outputs = model(images)
-            _, predicted = torch.max(outputs.data, 1)
-            total += labels.size(0)
-            correct += (predicted == labels).sum().item()
-            
-    val_acc = 100 * correct / total
-    print(f"Epoch [{epoch+1}/{EPOCHS}] | Loss: {running_loss/len(train_loader):.4f} | Validation Accuracy: {val_acc:.2f}%")
-    
-    # Save the model if it's the best one so far
-    if val_acc >= best_acc:
-        best_acc = val_acc
-        # We save it into the same folder structure your groupmate uses
-        os.makedirs(os.path.join("backend", "app", "ml", "weights"), exist_ok=True)
-        torch.save(model.state_dict(), os.path.join("backend", "app", "ml", "weights", "quality_mobilenetv3_best.pth"))
+            loss = criterion(outputs, labels)
 
-print(f"Training complete! Best validation accuracy: {best_acc:.2f}%")
-print("Weights saved to: backend/app/ml/weights/quality_mobilenetv3_best.pth")
+            val_running_loss += loss.item() * images.size(0)
+            _, predicted = torch.max(outputs, 1)
+            val_total += labels.size(0)
+            val_correct += (predicted == labels).sum().item()
+
+    val_loss = val_running_loss / len(val_dataset)
+    val_acc = 100.0 * val_correct / val_total
+
+    # Record metrics
+    history["train_loss"].append(train_loss)
+    history["val_loss"].append(val_loss)
+    history["train_acc"].append(train_acc)
+    history["val_acc"].append(val_acc)
+
+    # --- Early Stopping Check ---
+    if val_loss < best_val_loss - MIN_DELTA:
+        best_val_loss = val_loss
+        best_val_acc = val_acc
+        best_epoch = epoch + 1
+        epochs_no_improve = 0
+        torch.save(model.state_dict(), save_path)
+        status = f"-> Saved Best Model (Val Loss: {best_val_loss:.4f})"
+    else:
+        epochs_no_improve += 1
+        status = f"-> No improvement ({epochs_no_improve}/{PATIENCE})"
+
+    print(
+        f"Epoch [{epoch+1:02d}/{MAX_EPOCHS}] | "
+        f"Train Loss: {train_loss:.4f}, Train Acc: {train_acc:.2f}% | "
+        f"Val Loss: {val_loss:.4f}, Val Acc: {val_acc:.2f}% {status}"
+    )
+
+    if epochs_no_improve >= PATIENCE:
+        print(f"\n[EARLY STOPPING TRIGGERED] Stopped at Epoch {epoch+1}. Best model was at Epoch {best_epoch}.")
+        break
+
+print("\n" + "=" * 55)
+print(f"Training Complete!")
+print(f"Best Epoch:               {best_epoch}")
+print(f"Best Validation Loss:     {best_val_loss:.4f}")
+print(f"Best Validation Accuracy: {best_val_acc:.2f}%")
+print(f"Best Weights Saved To:    {save_path}")
+print("=" * 55)
+
+# 7. Save Training & Validation Curves for Your Thesis Paper
+epochs_ran = range(1, len(history["train_loss"]) + 1)
+
+plt.figure(figsize=(12, 5))
+
+# Loss Curve
+plt.subplot(1, 2, 1)
+plt.plot(epochs_ran, history["train_loss"], label="Train Loss", marker="o")
+plt.plot(epochs_ran, history["val_loss"], label="Validation Loss", marker="o")
+plt.axvline(x=best_epoch, color="red", linestyle="--", label=f"Best Epoch ({best_epoch})")
+plt.title("Training vs. Validation Loss")
+plt.xlabel("Epoch")
+plt.ylabel("Loss")
+plt.legend()
+plt.grid(True, alpha=0.3)
+
+# Accuracy Curve
+plt.subplot(1, 2, 2)
+plt.plot(epochs_ran, history["train_acc"], label="Train Accuracy", marker="o")
+plt.plot(epochs_ran, history["val_acc"], label="Validation Accuracy", marker="o")
+plt.axvline(x=best_epoch, color="red", linestyle="--", label=f"Best Epoch ({best_epoch})")
+plt.title("Training vs. Validation Accuracy")
+plt.xlabel("Epoch")
+plt.ylabel("Accuracy (%)")
+plt.legend()
+plt.grid(True, alpha=0.3)
+
+plt.tight_layout()
+curve_output = "training_curves.png"
+plt.savefig(curve_output, dpi=300)
+print(f"[+] Training & Early Stopping curves saved to: {curve_output}")
