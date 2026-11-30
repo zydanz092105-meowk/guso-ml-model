@@ -40,7 +40,7 @@ def predict_seaweed(image_path):
     print(f"Predicted Quality: {classes[predicted_idx]} ({confidence.item() * 100:.2f}% confidence)")
 
 # Example test: Replace with an actual image path on your drive
-test_image_path = "gusoB.jpg"
+test_image_path = "guso1.jpg"
 if os.path.exists(test_image_path):
     predict_seaweed(test_image_path)
 else:
