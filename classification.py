@@ -7,14 +7,14 @@ from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
 
 # 1. Reproducibility & Device Setup
-torch.manual_seed(42)
+torch.manual_seed(42) # set to 42 for reproducibility
 if torch.cuda.is_available():
     torch.cuda.manual_seed_all(42)
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Training on device: {device}")
 
-# 2. Dataset Paths (Strictly Train & Validation — Test remains untouched)
+# 2. Dataset Paths (Strictly Train & Validation — Test remains untouched) - folders should be structured as dataset/quality/split/train/class_x and dataset/quality/split/validation/class_x
 BASE_DIR = os.path.join("dataset", "quality", "split")
 TRAIN_DIR = os.path.join(BASE_DIR, "train")
 VAL_DIR = os.path.join(BASE_DIR, "validation")
@@ -25,24 +25,24 @@ train_transforms = transforms.Compose([
     transforms.RandomHorizontalFlip(p=0.5),
     transforms.RandomVerticalFlip(p=0.5),
     transforms.RandomRotation(degrees=30),
-    transforms.ColorJitter(brightness=0.2, contrast=0.2),
+    transforms.ColorJitter(brightness=0.2, contrast=0.2), 
     transforms.ToTensor(),
-    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]) # ImageNet normalization
 ])
-
+# Validation transforms (no augmentation, just resizing and normalization)
 val_transforms = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor(),
     transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
 ])
-
+# Load Datasets
 train_dataset = datasets.ImageFolder(root=TRAIN_DIR, transform=train_transforms)
 val_dataset = datasets.ImageFolder(root=VAL_DIR, transform=val_transforms)
 
 print(f"Class mapping: {train_dataset.class_to_idx}")
 print(f"Training images: {len(train_dataset)} | Validation images: {len(val_dataset)}")
 
-# Batch size 16 stabilizes BatchNorm layers on RTX 2050 (drop to 8 if you hit out-of-memory)
+# Batch size 16 stabilizes BatchNorm layers on RTX 2050 (drop to 8 if it hits out-of-memory)
 train_loader = DataLoader(train_dataset, batch_size=16, shuffle=True)
 val_loader = DataLoader(val_dataset, batch_size=16, shuffle=False)
 
@@ -56,19 +56,20 @@ model.classifier[3] = nn.Linear(num_features, len(train_dataset.classes))
 model = model.to(device)
 
 # 5. Loss Function & Optimizer
-criterion = nn.CrossEntropyLoss()
-optimizer = optim.Adam(model.parameters(), lr=0.0005, weight_decay=1e-4)
+criterion = nn.CrossEntropyLoss() # cross-entropy loss for multi-class classification
+optimizer = optim.Adam(model.parameters(), lr=0.0005, weight_decay=1e-4) # Adam optimizer with weight decay for regularization
 
 # 6. Training & Early Stopping Configuration
 MAX_EPOCHS = 30
 PATIENCE = 5          # Stop if validation loss does not improve for 5 consecutive epochs
 MIN_DELTA = 0.001     # Minimum drop in validation loss to count as an improvement
 
+# This means that if the validation loss does not decrease by at least 0.001 for 5 consecutive epochs, training will stop early.
 best_val_loss = float("inf")
 best_val_acc = 0.0
 best_epoch = 0
 epochs_no_improve = 0
-
+# save_dir = os.path.join("weights")
 save_dir = os.path.join("backend", "app", "ml", "weights")
 os.makedirs(save_dir, exist_ok=True)
 save_path = os.path.join(save_dir, "quality_mobilenetv3_best.pth")
@@ -85,7 +86,7 @@ print(f"\nStarting training (Max Epochs: {MAX_EPOCHS}, Early Stopping Patience: 
 
 for epoch in range(MAX_EPOCHS):
     # --- Training Phase ---
-    model.train()
+    model.train() # Set model to training mode (enables dropout, batchnorm updates, etc.)
     train_running_loss = 0.0
     train_correct = 0
     train_total = 0
@@ -108,12 +109,12 @@ for epoch in range(MAX_EPOCHS):
     train_acc = 100.0 * train_correct / train_total
 
     # --- Validation Phase ---
-    model.eval()
+    model.eval() # Set model to evaluation mode (disables dropout, batchnorm updates, etc.)
     val_running_loss = 0.0
     val_correct = 0
     val_total = 0
 
-    with torch.no_grad():
+    with torch.no_grad():    # Disable gradient calculation for validation to save memory and computations
         for images, labels in val_loader:
             images, labels = images.to(device), labels.to(device)
             outputs = model(images)
@@ -123,7 +124,7 @@ for epoch in range(MAX_EPOCHS):
             _, predicted = torch.max(outputs, 1)
             val_total += labels.size(0)
             val_correct += (predicted == labels).sum().item()
-
+    # Calculate average validation loss and accuracy
     val_loss = val_running_loss / len(val_dataset)
     val_acc = 100.0 * val_correct / val_total
 
@@ -135,14 +136,14 @@ for epoch in range(MAX_EPOCHS):
 
     # --- Early Stopping Check ---
     if val_loss < best_val_loss - MIN_DELTA:
-        best_val_loss = val_loss
-        best_val_acc = val_acc
-        best_epoch = epoch + 1
+        best_val_loss = val_loss # Update best validation loss
+        best_val_acc = val_acc # Update best validation accuracy
+        best_epoch = epoch + 1 # Update best epoch (1-indexed for readability)
         epochs_no_improve = 0
-        torch.save(model.state_dict(), save_path)
+        torch.save(model.state_dict(), save_path) # save the best model weights based on validation loss
         status = f"-> Saved Best Model (Val Loss: {best_val_loss:.4f})"
-    else:
-        epochs_no_improve += 1
+    else: # Otherwise No improvement and proceed to next epoch
+        epochs_no_improve += 1 # Increment counter for early stopping until it reaches 5 and stops training
         status = f"-> No improvement ({epochs_no_improve}/{PATIENCE})"
 
     print(
@@ -163,7 +164,7 @@ print(f"Best Validation Accuracy: {best_val_acc:.2f}%")
 print(f"Best Weights Saved To:    {save_path}")
 print("=" * 55)
 
-# 7. Save Training & Validation Curves for Your Thesis Paper
+# 7. Save Training & Validation Curves 
 epochs_ran = range(1, len(history["train_loss"]) + 1)
 
 plt.figure(figsize=(12, 5))

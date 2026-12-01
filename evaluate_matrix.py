@@ -9,14 +9,14 @@ import seaborn as sns
 import matplotlib.pyplot as plt
 
 # 1. Device Configuration
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu") # use GPU if available, else use the CPU
 print(f"Running final test evaluation on device: {device}")
 
 # 2. Test Transforms (No augmentation — exact ImageNet normalization matching training)
 test_transforms = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor(),
-    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]) 
 ])
 
 # 3. Point Strictly to the Untouched Test Set
@@ -29,7 +29,7 @@ classes = test_dataset.classes
 print(f"Detected classes ({len(classes)}): {classes}")
 print(f"Total unseen test images: {len(test_dataset)}")
 
-# 4. Rebuild MobileNetV3 Large Architecture
+# 4. Rebuild MobileNetV3 Large Architecture to be used for inference on the unseen test set
 model = models.mobilenet_v3_large(weights=None)
 num_features = model.classifier[3].in_features
 model.classifier[3] = nn.Linear(num_features, len(classes))

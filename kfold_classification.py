@@ -9,7 +9,7 @@ from sklearn.model_selection import StratifiedKFold
 import matplotlib.pyplot as plt
 
 # 1. Reproducibility & Device Setup
-SEED = 42
+SEED = 42 # 42 in the seed ensures reproducibility across runs
 torch.manual_seed(SEED)
 np.random.seed(SEED)
 if torch.cuda.is_available():
@@ -45,12 +45,15 @@ train_part_aug = datasets.ImageFolder(root=TRAIN_DIR, transform=train_transforms
 val_part_aug = datasets.ImageFolder(root=VAL_DIR, transform=train_transforms)
 assert train_part_aug.classes == val_part_aug.classes, "Class folders in train and validation do not match!"
 
+# Build clean pools for validation folds (no augmentation)
 train_part_clean = datasets.ImageFolder(root=TRAIN_DIR, transform=val_transforms)
 val_part_clean = datasets.ImageFolder(root=VAL_DIR, transform=val_transforms)
 
+# Combine the augmented and clean datasets into a single pool for cross-validation
 aug_pool = ConcatDataset([train_part_aug, val_part_aug])
 clean_pool = ConcatDataset([train_part_clean, val_part_clean])
 
+# 3. Prepare Labels for Stratified K-Fold - this is where splitting is done based on the original labels, not the augmented ones
 all_labels = np.array(train_part_aug.targets + val_part_aug.targets)
 num_classes = len(train_part_aug.classes)
 
@@ -62,10 +65,10 @@ K_FOLDS = 5
 MAX_EPOCHS = 25
 PATIENCE = 5
 MIN_DELTA = 0.001
-BATCH_SIZE = 16
+BATCH_SIZE = 16 # set to 16 to stabilize BatchNorm layers on RTX 2050 (we drop to 8 if it hits out-of-memory)
 
 skf = StratifiedKFold(n_splits=K_FOLDS, shuffle=True, random_state=SEED)
-
+# Helper function to get a fresh MobileNetV3-Large model for each fold
 def get_fresh_model():
     weights = models.MobileNet_V3_Large_Weights.DEFAULT
     model = models.mobilenet_v3_large(weights=weights)
@@ -75,7 +78,7 @@ def get_fresh_model():
 
 fold_summaries = []
 
-# 5. Stratified 5-Fold Training Loop
+# 5. Stratified 5-Fold Training Loop - The outer loop
 for fold, (train_ids, val_ids) in enumerate(skf.split(np.zeros(len(all_labels)), all_labels)):
     print("\n" + "=" * 55)
     print(f"  FOLD {fold + 1}/{K_FOLDS} | Train: {len(train_ids)} images | Val: {len(val_ids)} images")
@@ -96,6 +99,7 @@ for fold, (train_ids, val_ids) in enumerate(skf.split(np.zeros(len(all_labels)),
     best_epoch = 0
     epochs_no_improve = 0
 
+    # The inner loop for training and validation for each fold
     for epoch in range(MAX_EPOCHS):
         # --- Training Phase ---
         model.train()
@@ -131,6 +135,7 @@ for fold, (train_ids, val_ids) in enumerate(skf.split(np.zeros(len(all_labels)),
         val_acc = 100.0 * correct / total
 
         # --- Early Stopping Check ---
+        # It's like a break, then proceed to the next fold if no improvement for 5 consecutive epochs
         if val_loss < best_val_loss - MIN_DELTA:
             best_val_loss = val_loss
             best_val_acc = val_acc
